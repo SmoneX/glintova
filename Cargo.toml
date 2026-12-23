@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/glintova-core", "crates/glintova-app"]
+
+[workspace.package]
+version = "0.5.8"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/SmoneX/glintova"
+authors = ["Glintova contributors"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

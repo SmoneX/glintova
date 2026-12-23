@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: glintova-win-x64
+          # Ubuntu 24.04 LTS = compatibility floor (Xorg session still exists,
+          # mpv 0.37); Ubuntu 26.04 LTS = current LTS / primary target
+          # (Wayland-only desktop, newer mpv/libmpv, Mesa 26). Pin both
+          # explicitly: `ubuntu-latest` moved to 26.04 in November 2026.
+          - os: ubuntu-24.04
+            artifact: glintova-linux-x64-ubuntu24.04
+          - os: ubuntu-26.04
+            artifact: glintova-linux-x64
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+
+      - name: Fetch libmpv-dev (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/fetch-mpv.ps1
+
+      - name: Install libmpv (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmpv-dev
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build (release)
+        run: cargo build --release --workspace
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload artifact (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/glintova-win-x64/
+          if-no-files-found: error
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/package-linux.sh
+
+      - name: Upload artifact (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/glintova-linux-x64.tar.gz
+          if-no-files-found: error

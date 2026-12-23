@@ -1,0 +1,51 @@
+[package]
+name = "glintova-app"
+description = "Glintova – instant, offline, spacebar-driven media preview player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "glintova"
+path = "src/main.rs"
+
+[dependencies]
+glintova-core = { path = "../glintova-core" }
+winit = "0.30"
+raw-window-handle = "0.6"
+# Linux/BSD builds need exactly one dialog backend feature: `xdg-portal`
+# (D-Bus portal via dlopen'd libdbus, zenity fallback) keeps the build free of
+# GTK/libwayland dev packages. Windows ignores it.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+glutin = "0.32"
+glutin-winit = "0.5"
+gl = "0.14"
+# Runtime decoding of the embedded app icon (assets/icon-128.png).
+png = "0.18"
+# Fallback PSD composite decoder (MIT/Apache-2.0): used only when mpv's
+# FFmpeg PSD decoder rejects a file; flattened RGBA is re-encoded as PNG.
+psd = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    # Resident agent: tray icon + Explorer Space hook + Shell selection (COM).
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }

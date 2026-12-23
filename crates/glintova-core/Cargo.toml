@@ -1,0 +1,11 @@
+[package]
+name = "glintova-core"
+description = "Playback engine for Glintova: libmpv bindings, share-delete file streams, player lifecycle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+libloading = "0.8"

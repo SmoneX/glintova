@@ -1,0 +1,18 @@
+# Build output
+/target/
+/dist/
+/third_party/
+
+# Local test media / logs / temp files
+/test-media/
+*.log
+*.tmp
+*.bak
+
+# Editor / IDE
+/.idea/
+/.vscode/
+
+# OS noise
+.DS_Store
+Thumbs.db
