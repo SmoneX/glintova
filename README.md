@@ -1,5 +1,7 @@
 # Glintova
 
+[![CI](https://github.com/SmoneX/glintova/actions/workflows/ci.yml/badge.svg)](https://github.com/SmoneX/glintova/actions/workflows/ci.yml)
+
 <p align="center"><img src="assets/logo.png" alt="Glintova" width="128"></p>
 
 **一眼即开、离线全能的视频 / 音频 / 图片播放器** —— 为 Windows 与 Linux（Ubuntu）打造，以 GPL-3.0-or-later 开源。
