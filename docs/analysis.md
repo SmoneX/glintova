@@ -1061,6 +1061,8 @@ VBoxManage unattended install glintova-u2604 --iso=<iso> --user=glintova --user-
 - **代码/仓库状态**：`cargo clippy --workspace --all-targets -- -D warnings`（Windows 与 `x86_64-unknown-linux-gnu` 交叉检查）0 警告；40 项单测通过；Windows release 重建并冒烟 RAW 预览（`raw preview: ... orientation 6 -> rotate 90 deg` → `media loaded`）；PowerShell 脚本解析通过、`bash -n scripts/package-linux.sh` 通过。
 - **仓库发布（2026-12-24）**：正式地址 `https://github.com/SmoneX/glintova`（已登录账号 `SmoneX` 下的公开仓库）；`Cargo.toml` / `main.rs` 的 `REPO_URL` / `installer.iss` / README / 命名文档已从占位地址更新为该地址；本地 `git init`（`main` 分支）、仓库级身份 `SmoneX <306365244+SmoneX@users.noreply.github.com>` 并推送。`dist/` 下现有二进制/安装包为开源整理前的 v0.5.8 构建（`.gitignore` 已忽略），正式发版前用更新后的打包脚本重新生成（包含 notices 与截图）；推送后 GitHub Actions 首次运行 `windows-latest` / `ubuntu-24.04` / `ubuntu-26.04` 矩阵。
 
+- **仓库公开与首次 CI（2026-12-24）**：推送到 `https://github.com/SmoneX/glintova`（公开仓库，GitHub 识别 license 为 GPL-3.0）后 GitHub Actions 运行 #2（`ed29cb9`）三平台全部成功：`build (windows-latest)`、`build (ubuntu-26.04)`、`build (ubuntu-24.04)`；首次运行 #1 的 `ubuntu-24.04` 在 `Install libmpv (Linux)` apt 步骤卡住已取消，重跑即正常。README 徽章与截图 raw 链接可公开访问。`docs/analysis.md` 早期小节里的「待首次实跑」为历史表述，已以本次运行结果为准。
+
 ## 参考链接
 
 - NVIDIA NVDEC Application Note（HEVC main 422 10/12 profiles 仅在 Blackwell 支持）：https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html
