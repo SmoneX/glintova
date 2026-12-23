@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "glintova-app"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "gl",
  "glintova-core",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "glintova-core"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "libloading",
 ]

@@ -17,6 +17,8 @@ const HISTORY_FILE: &str = "history.txt";
 pub struct Prefs {
     /// Record opened files into the local "最近播放" list (default off).
     pub history_enabled: bool,
+    /// Windows: allow launching multiple independent player windows (default off).
+    pub multi_window: bool,
     /// Custom screenshot folder; empty = the default `Pictures\Glintova`.
     pub screenshot_dir: String,
     /// UI language preference: "system" (default), "zh" or "en".
@@ -85,6 +87,7 @@ pub fn parse_prefs(text: &str) -> Prefs {
         };
         match k.trim() {
             "history" => p.history_enabled = parse_bool(v),
+            "multi_window" => p.multi_window = parse_bool(v),
             "screenshot_dir" => p.screenshot_dir = v.trim().to_string(),
             "language" => p.language = v.trim().to_ascii_lowercase(),
             _ => {}
@@ -95,6 +98,9 @@ pub fn parse_prefs(text: &str) -> Prefs {
 
 pub fn format_prefs(p: &Prefs) -> String {
     let mut out = format!("# Glintova preferences\nhistory={}\n", p.history_enabled as u8);
+    if p.multi_window {
+        out.push_str("multi_window=1\n");
+    }
     if !p.screenshot_dir.trim().is_empty() {
         out.push_str(&format!("screenshot_dir={}\n", p.screenshot_dir.trim()));
     }
@@ -188,22 +194,27 @@ mod tests {
         // Legacy keys from older versions (space_preview) are ignored.
         assert_eq!(parse_prefs("# c\nhistory=1\nspace_preview=on\n"), Prefs {
             history_enabled: true,
+            multi_window: false,
             screenshot_dir: String::new(),
             language: String::new(),
         });
         assert_eq!(parse_prefs("history=0\nspace_preview=no\nbogus=1\n"), Prefs::default());
         let p = Prefs {
             history_enabled: true,
+            multi_window: false,
             screenshot_dir: String::new(),
             language: String::new(),
         };
         assert_eq!(parse_prefs(&format_prefs(&p)), p);
+        assert!(!format_prefs(&p).contains("multi_window"));
         let q = Prefs {
             history_enabled: false,
+            multi_window: true,
             screenshot_dir: "D:/shots/glintova".to_string(),
             language: "en".to_string(),
         };
         assert_eq!(parse_prefs(&format_prefs(&q)), q);
+        assert!(format_prefs(&q).contains("multi_window=1"));
         assert!(!format_prefs(&p).contains("space_preview"));
         assert!(format_prefs(&q).contains("language=en"));
         assert!(!format_prefs(&p).contains("language="));

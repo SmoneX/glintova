@@ -315,6 +315,7 @@ fn real_main() -> i32 {
     // Single-instance hand-off: if the resident quick-preview agent is
     // already warm, a plain launch (file or file picker) is forwarded to it
     // so the window appears instantly without re-initialising libmpv/D3D11.
+    // When "Multiple windows" is enabled every launch opens its own window.
     #[cfg(windows)]
     {
         let plain = cli.log_file.is_none()
@@ -326,7 +327,8 @@ fn real_main() -> i32 {
             && cli.ten_bit
             && cli.hwdec == "auto-safe"
             && !cli.agent
-            && !cli.peek;
+            && !cli.peek
+            && !store::load_prefs().multi_window;
         if plain {
             let line = match &cli.path {
                 Some(p) => {

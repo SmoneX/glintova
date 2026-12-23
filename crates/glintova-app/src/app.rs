@@ -357,6 +357,8 @@ pub struct App {
     drag_pos: Option<f64>,
     last_seek_sent: Instant,
     dragging_volume: bool,
+    /// Settings-panel numeric row whose mini slider is being dragged (2/3).
+    dragging_setting: Option<usize>,
     last_volume_sent: Instant,
     last_wheel_nav: Instant,
     time_pos: Option<f64>,
@@ -392,6 +394,8 @@ pub struct App {
     agent: bool,
     /// Record opened files into "最近播放" (default off, persisted).
     history_enabled: bool,
+    /// Windows: allow multiple independent player windows (default off, persisted).
+    multi_window: bool,
     /// Custom screenshot folder (empty = default `Pictures\Glintova`, persisted).
     screenshot_dir: String,
     /// UI language preference ("system"/"zh"/"en", persisted).
@@ -499,6 +503,7 @@ impl App {
             drag_pos: None,
             last_seek_sent: Instant::now() - Duration::from_secs(1),
             dragging_volume: false,
+            dragging_setting: None,
             last_volume_sent: Instant::now() - Duration::from_secs(1),
             last_wheel_nav: Instant::now() - Duration::from_secs(1),
             time_pos: None,
@@ -518,6 +523,7 @@ impl App {
             peek_mode: false,
             agent,
             history_enabled: prefs.history_enabled,
+            multi_window: prefs.multi_window,
             screenshot_dir: prefs.screenshot_dir,
             language,
             lang,
@@ -1334,6 +1340,7 @@ impl App {
     fn prefs(&self) -> store::Prefs {
         store::Prefs {
             history_enabled: self.history_enabled,
+            multi_window: self.multi_window,
             screenshot_dir: self.screenshot_dir.clone(),
             language: self.language.clone(),
         }
@@ -1748,6 +1755,7 @@ impl App {
         self.dragging_seek = false;
         self.drag_pos = None;
         self.dragging_volume = false;
+        self.dragging_setting = None;
         self.toast = None;
         self.settings_open = false;
         if let Some(p) = &self.player {
@@ -1985,6 +1993,7 @@ impl App {
     fn toggle_settings(&mut self) {
         self.settings_open = !self.settings_open;
         self.settings_sel = 0;
+        self.dragging_setting = None;
         if self.settings_open {
             self.import_menu = false;
         }
@@ -2026,6 +2035,31 @@ impl App {
 
     fn nudge_volume(&mut self, delta: f64) {
         self.set_volume(self.volume + delta, true);
+    }
+
+    fn set_seek_step(&mut self, v: f64) {
+        let v = v.round().clamp(overlay::SEEK_STEP_MIN, overlay::SEEK_STEP_MAX);
+        if (self.seek_step - v).abs() >= 0.5 {
+            log!("seek step: {v:.0} s");
+        }
+        self.seek_step = v;
+    }
+
+    /// Apply a click / drag on the settings-panel mini slider for row `idx`
+    /// (`2` = seek step, `3` = volume); `frac` is the 0..=1 knob position.
+    fn apply_settings_slider(&mut self, idx: usize, frac: f64) {
+        match idx {
+            2 => {
+                self.set_seek_step(
+                    overlay::SEEK_STEP_MIN
+                        + frac * (overlay::SEEK_STEP_MAX - overlay::SEEK_STEP_MIN),
+                );
+                self.mark_activity();
+                self.refresh_hud(true);
+            }
+            3 => self.set_volume(frac * overlay::VOLUME_MAX as f64, true),
+            _ => {}
+        }
     }
 
     /// Set the volume (percent, 0–200). Slider drags pass `force = false` to
@@ -2125,6 +2159,8 @@ impl App {
             on_top: self.always_on_top,
             audio_track: self.audio_track_summary(),
             history: self.history_enabled,
+            #[cfg(windows)]
+            multi_window: self.multi_window,
             screenshot_dir: store::resolve_screenshot_dir(&self.screenshot_dir)
                 .display()
                 .to_string(),
@@ -2153,10 +2189,7 @@ impl App {
                 log!("hud mode: {}", self.hud_mode.label(self.lang));
             }
             // Quick-seek step in whole seconds (1–30): ← / → skip this amount.
-            2 => {
-                self.seek_step = (self.seek_step + delta as f64).clamp(overlay::SEEK_STEP_MIN, overlay::SEEK_STEP_MAX);
-                log!("seek step: {:.0} s", self.seek_step);
-            }
+            2 => self.set_seek_step(self.seek_step + delta as f64),
             3 => {
                 self.nudge_volume(delta as f64 * 5.0);
                 return;
@@ -2198,6 +2231,18 @@ impl App {
                         "播放历史：已关闭，记录已清空",
                         "Play history: off, history cleared",
                     )
+                });
+            }
+            // 多开窗口 (Windows): allow several independent player windows.
+            #[cfg(windows)]
+            overlay::ROW_MULTI_WINDOW => {
+                self.multi_window = !self.multi_window;
+                store::save_prefs(&self.prefs());
+                log!("multi window: {}", self.multi_window);
+                self.show_toast(if self.multi_window {
+                    tr(self.lang, "多开窗口：已开启", "Multiple windows: on")
+                } else {
+                    tr(self.lang, "多开窗口：已关闭", "Multiple windows: off")
                 });
             }
             // 空格快速预览 (Windows only): always-on resident agent.
@@ -2273,6 +2318,7 @@ impl App {
             scroll: self.playlist_scroll,
             empty: self.current.is_none(),
             import_menu: self.import_menu,
+            volume_hot: matches!(self.hover, Some(Hit::Mute) | Some(Hit::VolumeSlider(_))),
         }
     }
 
@@ -2444,7 +2490,15 @@ impl App {
         if self.settings_open {
             if let Some(i) = overlay::settings_hit(w, h, cx, cy) {
                 self.settings_sel = i;
-                self.change_setting(i, 1, event_loop);
+                if let Some(frac) = overlay::settings_slider_hit(w, h, i, cx, cy) {
+                    // Numeric rows: clicking on the mini slider jumps straight
+                    // to that position (left = smaller, right = larger) and
+                    // dragging keeps adjusting it.
+                    self.dragging_setting = Some(i);
+                    self.apply_settings_slider(i, frac);
+                } else {
+                    self.change_setting(i, 1, event_loop);
+                }
             } else {
                 // Clicking outside the rows dismisses the panel.
                 self.toggle_settings();
@@ -2584,6 +2638,9 @@ impl App {
     }
 
     fn on_mouse_release(&mut self) {
+        if self.dragging_setting.take().is_some() {
+            return;
+        }
         if self.dragging_volume {
             self.dragging_volume = false;
             // flush a value that was held back by the drag throttle
@@ -3258,6 +3315,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.last_activity = Instant::now();
                 let Some((w, h)) = self.logical_size() else { return };
+                if let Some(row) = self.dragging_setting {
+                    if let Some(frac) = overlay::settings_slider_fraction(w, h, row, lx) {
+                        self.apply_settings_slider(row, frac);
+                    }
+                    return;
+                }
                 if self.dragging_seek {
                     if let Some(dur) = self.duration {
                         let frac = overlay::seek_fraction(w, self.sidebar_shown, lx);

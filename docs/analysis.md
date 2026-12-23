@@ -1063,6 +1063,41 @@ VBoxManage unattended install glintova-u2604 --iso=<iso> --user=glintova --user-
 
 - **仓库公开与首次 CI（2026-12-24）**：推送到 `https://github.com/SmoneX/glintova`（公开仓库，GitHub 识别 license 为 GPL-3.0）后 GitHub Actions 运行 #2（`ed29cb9`）三平台全部成功：`build (windows-latest)`、`build (ubuntu-26.04)`、`build (ubuntu-24.04)`；首次运行 #1 的 `ubuntu-24.04` 在 `Install libmpv (Linux)` apt 步骤卡住已取消，重跑即正常。README 徽章与截图 raw 链接可公开访问。`docs/analysis.md` 早期小节里的「待首次实跑」为历史表述，已以本次运行结果为准。
 
+## 34. v0.5.9：设置数值滑块双向调节 + 音量弹层与进度条分离 + 多开窗口（2026-12-24）
+
+针对开源后用户反馈的三个问题：
+
+### 34.1 设置「快进 / 快退」「音量」只能调大 → 可点击 / 拖动滑块
+
+- **原因**：设置面板鼠标点击行固定调用 `change_setting(i, 1)`，seek_step / volume 只加不減；行内迷你滑条原先只是指示条，不能点也不能拖（键盘 ← / → 本来可减，但鼠标用户无入口）。
+- **修复**：
+  - `overlay.rs` 抽出 `settings_slider_span(rx, rw, idx)`（行 2 左侧保留 62 px 数值宽度、行 3 保留 52 px，滑块宽 96 px），绘制与命中共用；新增 `pub fn settings_slider_hit(w,h,idx,x,y) -> Option<f64>`（行内 y 且 x 在滑块 ±12 px 内，返回 0..=1）与 `pub fn settings_slider_fraction(w,h,idx,x)`（拖动映射）。
+  - `app.rs` 新增 `dragging_setting: Option<usize>`：在设置面板按下滑块 → 直接跳到该位置并准备拖动；`CursorMoved` 拖动时连续按 x 映射；`on_mouse_release` 结束拖动；关闭面板 / `stop_and_reset` / `toggle_settings` 清理。行 2 用 `set_seek_step()`（`SEEK_STEP_MIN..MAX` 线性插值后四舍五入到整秒，1–30）；行 3 用 `set_volume(frac*200, true)`（0–200%）。点击滑块以外区域保持原 +1 行为，键盘 ← / → 保持 -1/+1。
+  - 实测（`v059.ps1`）：seek step 初始 5 → 左端点击 1 → 右端点击 30 → 中间点击 16 → 左拖右 29；volume 初始 100 → 左端 2 → 右端 198 → 25% 处 50；双向均生效。
+
+### 34.2 拖进度条到音量位置误触发音量 → 弹层完全移到控制栏上方并仅在悬停时命中
+
+- **原因**：v0.5.8 的竖向音量弹层为衔接按钮向下延伸 4 px（`py = my - VOL_POP_H + 4`，y 456? 实际 511..679），其矩形覆盖了进度条（track y=656）与时间行，且 `hit_test` 无条件优先判定弹层矩形：点击 / 悬停进度条在音量按钮所在 x（扬声器中心 849）时会命中 `Hit::VolumeSlider`，被当成音量拖动。
+- **修复**：
+  - `volume_popup_rect` 改为完整位于控制栏上方并保留 8 px 间隔：`py = h - BAR_H - 8 - VOL_POP_H`（1280×720 下 y 456..624，进度条在 bar 内 y≈656），不再与进度条 / 按钮重叠。
+  - `HitCtx` 新增 `volume_hot: bool`（`App::build_hit_ctx` 由 `hover` 为 Mute 或 VolumeSlider 得出）：只有弹层处于悬停显示状态时才识别弹层 / 滑块；否则其区域是普通视频画面。同时在弹层底部到扬声器按钮之间保留与按钮同宽（±mw/2）的竖向「桥」列（`Hit::Mute`），鼠标从扬声器上移穿过 8 px 间隔不会因 hover 丢失而关闭弹层；进入控制栏区域后进度条 / 按钮优先（进度条在扬声器列仍命中 `Hit::Seek`）。
+  - 单元测试：弹层底 ≤ `h - BAR_H - 8`、隐藏状态弹层区域为 None 且扬声器列进度条为 Seek、桥接列返回 Mute、弹层顶部/底部 y 映射 100%/0%。
+  - 实测：在 x=849、y=656 点击进度条与从 x=300 拖到 x=849 均无任何 `volume:` 日志；悬停扬声器 → 经过桥列进入弹层点击顶部 193 / 底部 7 / 上拖 129 正常。
+
+### 34.3 设置新增「多开窗口」（允许同时播放多个媒体）
+
+- **持久化**：`store::Prefs` 新增 `multi_window: bool`（默认 false；`settings.conf` 仅开启时写 `multi_window=1`，解析兼容旧配置）。
+- **界面**：Windows 设置面板在「播放历史」后新增「多开窗口 / Multiple windows」开关行（`ROW_MULTI_WINDOW = 10`，`SETTING_COUNT` 15；后续行顺延：空格快速预览 11、截图保存位置 12、设为默认播放器 13、语言 14；Linux 仍为 12 行无此开关）。`settings_scale` 最小比例由 0.42 调到 0.38，保证 15 行在 480×270 等极小窗口仍不溢出；`SettingsValues` 新增 `multi_window`，中/英标签与 On/Off 值同步，切换写盘并 toast「多开窗口：已开启 / 已关闭」并记日志 `multi window: true/false`。
+- **行为**：`main.rs` 的单实例转发条件新增 `!store::load_prefs().multi_window`。开启时普通启动（双击文件 / `glintova.exe <file>`）不再转发给常驻代理，而是启动独立的播放器进程（各自 libmpv/D3D11 窗口），可同时打开并播放多个媒体；关闭后恢复转发给常驻代理（秒开、单窗口）。常驻空格预览代理不受影响，仍强制在线并与各独立窗口并存。
+- **实测**：设置行切换 → 日志 + `multi_window=1`；已有窗口播放 `demo_video.avi` 时普通启动 `demo_multi_audio.mkv` → 新进程窗口标题 `demo_multi_audio.mkv - Glintova` 存活，原窗口仍在，共 ≥3 个 glintova 进程（窗口 1 + 窗口 2 + 代理）；切回关闭后普通启动 `demo_audio.wav` → 进程转发退出码 0，代理窗口弹出 `demo_audio.wav`。
+
+### 34.4 验证与文档
+
+- `cargo clippy --workspace --all-targets -- -D warnings` 0 警告；`cargo test --workspace` **41 项通过**（app 24 + core 17，新增设置滑块命中、音量弹层分离等测试）；release `glintova 0.5.9`（2,039,808 字节）。
+- 新增 `v059.ps1` **31/31**（设置滑块双向、多开窗口开关/持久化/双窗口/关闭后转发、进度条不误触音量、竖向音量新位置）；回归 `v058-ui.ps1` 19/19（音量坐标按新弹层更新）、`v057.ps1` 66/66（设置第 8 行 y 422）、`v057-settings.ps1` 7/7（截图行 12 / 默认播放器行 13）、`v057-lang.ps1` 12/12（语言行 14、y 650）、`v058-space.ps1` 25/25。
+- `docs/screenshots/settings.png`（15 行含多开窗口）与 `volume.png`（弹层与进度条间留白）已按 v0.5.9 重新采集；README 特性补充「多开窗口」与设置滑块交互说明。Linux 24.04/26.04 未针对本批重跑虚拟机（改动为跨平台共享代码，CI Linux 构建与单测通过）。
+- Windows 打包：`dist/Glintova-Setup-0.5.9-x64.exe`（40,248,292 字节，SHA256 `7d1adb1510c087ff1d4b6164ec58ef3eb7016d68a31a1ab4a3cd597f47f4fc91`）、`dist/glintova-win-x64.zip`（51,461,432 字节，SHA256 `467c8b3e4175062abedfbc03b5c4a92f0a438f439d5f6265f79a74cb8763bdee`，exe 2,039,808 字节）；`test-installer-059.ps1` **31/31 通过**（安装后 Run 值/代理运行/卸载清理）；安装目录 README 与仓库 md5 一致（`9052018df15802d74b82c1f4b6cc67f0`）。`dist/glintova-linux-x64.tar.gz` 仍为 0.5.8（本次未重打）。
+
 ## 参考链接
 
 - NVIDIA NVDEC Application Note（HEVC main 422 10/12 profiles 仅在 Blackwell 支持）：https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html

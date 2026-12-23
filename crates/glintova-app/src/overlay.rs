@@ -32,7 +32,7 @@
 use crate::i18n::{tr, Lang};
 
 #[cfg(windows)]
-pub const SETTING_COUNT: usize = 14;
+pub const SETTING_COUNT: usize = 15;
 #[cfg(not(windows))]
 pub const SETTING_COUNT: usize = 12;
 
@@ -40,20 +40,23 @@ pub const SETTING_COUNT: usize = 12;
 pub const ROW_AUDIO_TRACK: usize = 8;
 /// Settings row index of「播放历史」.
 pub const ROW_HISTORY: usize = 9;
+/// Settings row index of「多开窗口」(Windows only).
+#[cfg(windows)]
+pub const ROW_MULTI_WINDOW: usize = 10;
 /// Settings row index of「空格快速预览」(Windows only).
 #[cfg(windows)]
-pub const ROW_SPACE_PREVIEW: usize = 10;
+pub const ROW_SPACE_PREVIEW: usize = 11;
 /// Settings row index of「截图保存位置」(action row, all platforms).
 #[cfg(windows)]
-pub const ROW_SCREENSHOT_DIR: usize = 11;
+pub const ROW_SCREENSHOT_DIR: usize = 12;
 #[cfg(not(windows))]
 pub const ROW_SCREENSHOT_DIR: usize = 10;
 /// Settings row index of「设为默认播放器」(action row, Windows only).
 #[cfg(windows)]
-pub const ROW_DEFAULT_PLAYER: usize = 12;
+pub const ROW_DEFAULT_PLAYER: usize = 13;
 /// Settings row index of「语言 / Language」(follow system / 中文 / English).
 #[cfg(windows)]
-pub const ROW_LANGUAGE: usize = 13;
+pub const ROW_LANGUAGE: usize = 14;
 #[cfg(not(windows))]
 pub const ROW_LANGUAGE: usize = 11;
 
@@ -69,6 +72,7 @@ const SETTING_LABELS_ZH: [&str; SETTING_COUNT] = [
     "加载字幕",
     "音轨",
     "播放历史",
+    "多开窗口",
     "空格快速预览",
     "截图保存位置",
     "设为默认播放器",
@@ -101,6 +105,7 @@ const SETTING_LABELS_EN: [&str; SETTING_COUNT] = [
     "Load subtitle",
     "Audio track",
     "History",
+    "Multiple windows",
     "Space quick preview",
     "Screenshot folder",
     "Default player",
@@ -207,6 +212,9 @@ pub struct SettingsValues {
     pub audio_track: String,
     /// Record opened files into the local "最近播放" list.
     pub history: bool,
+    /// Windows: allow multiple independent player windows/instances.
+    #[cfg(windows)]
+    pub multi_window: bool,
     /// Resolved folder screenshots are saved into (full path).
     pub screenshot_dir: String,
     /// Display label of the UI language preference (System / 中文 / English).
@@ -236,6 +244,8 @@ impl SettingsValues {
             0..=7 => self.common_value(idx, lang),
             ROW_AUDIO_TRACK => truncate(&self.audio_track, 15.0, 214.0),
             ROW_HISTORY => on(self.history),
+            #[cfg(windows)]
+            ROW_MULTI_WINDOW => on(self.multi_window),
             // Always-on core feature on Windows (forced resident agent).
             #[cfg(windows)]
             ROW_SPACE_PREVIEW => tr(lang, "已开启（常驻）", "On (always)").to_string(),
@@ -478,14 +488,14 @@ fn mute_button_rect(w: f32, h: f32, sidebar: bool) -> (f32, f32, f32, f32) {
     (mx, cy - BTN / 2.0, BTN, BTN)
 }
 
-/// Popover rect of the vertical volume slider, shown above the speaker button
-/// on hover. It slightly overlaps the button so moving the pointer upwards
-/// never leaves the slider's hit area.
+/// Popover rect of the vertical volume slider, shown above the control bar
+/// near the speaker button on hover. It sits fully above the bar (8 px gap) so
+/// it never overlaps the progress track or transport buttons.
 fn volume_popup_rect(w: f32, h: f32, sidebar: bool) -> (f32, f32, f32, f32) {
     let vr = video_right(w, sidebar);
-    let (mx, my, bw, _) = mute_button_rect(w, h, sidebar);
+    let (mx, _, bw, _) = mute_button_rect(w, h, sidebar);
     let px = (mx + bw / 2.0 - VOL_POP_W / 2.0).clamp(8.0, (vr - VOL_POP_W - 8.0).max(8.0));
-    let py = (my - VOL_POP_H + 4.0).max(8.0);
+    let py = (h - BAR_H - 8.0 - VOL_POP_H).max(8.0);
     (px, py, VOL_POP_W, VOL_POP_H)
 }
 
@@ -543,6 +553,9 @@ pub struct HitCtx {
     pub empty: bool,
     /// Import menu is open (its two items are clickable; anything else closes it).
     pub import_menu: bool,
+    /// Pointer is currently on the speaker / volume slider, so the volume
+    /// popover is visible and interactive.
+    pub volume_hot: bool,
 }
 
 /// Resolve what is under the pointer. `None` = bare video surface.
@@ -592,12 +605,27 @@ pub fn hit_test(c: &HitCtx, x: f32, y: f32) -> Option<Hit> {
     if !c.hud {
         return None;
     }
-    // Volume slider popover floats above the bar near the speaker button.
-    let (vx, vy, vw, vh) = volume_popup_rect(c.w, c.h, c.sidebar);
-    if x >= vx - 2.0 && x <= vx + vw + 2.0 && y >= vy - 2.0 && y <= vy + vh + 2.0 {
-        return Some(Hit::VolumeSlider(volume_fraction(c.w, c.h, c.sidebar, y)));
+    // Volume popover sits above the control bar and is interactive only while
+    // the pointer is on the speaker / slider (volume_hot). A narrow column
+    // bridges the gap down to the speaker button so moving up keeps it open.
+    let bar_top = c.h - BAR_H;
+    if c.volume_hot {
+        let (vx, vy, vw, vh) = volume_popup_rect(c.w, c.h, c.sidebar);
+        if y < bar_top
+            && x >= vx - 2.0
+            && x <= vx + vw + 2.0
+            && y >= vy - 2.0
+            && y <= vy + vh + 2.0
+        {
+            return Some(Hit::VolumeSlider(volume_fraction(c.w, c.h, c.sidebar, y)));
+        }
+        let (mx, my, mw, mh) = mute_button_rect(c.w, c.h, c.sidebar);
+        let mcx = mx + mw / 2.0;
+        if (x - mcx).abs() <= mw / 2.0 && y >= vy + vh - 2.0 && y <= my + mh + 2.0 {
+            return Some(Hit::Mute);
+        }
     }
-    if y >= c.h - BAR_H {
+    if y >= bar_top {
         for (hit, (bx, by, bw, bh)) in button_rects(c.w, c.h, c.sidebar) {
             if x >= bx - 2.0 && x <= bx + bw + 2.0 && y >= by - 2.0 && y <= by + bh + 2.0 {
                 return Some(hit);
@@ -617,7 +645,7 @@ pub fn hit_test(c: &HitCtx, x: f32, y: f32) -> Option<Hit> {
 /// even in a short window (e.g. a 360 px tall preview window with sidebar).
 fn settings_scale(h: f32) -> f32 {
     let natural = PANEL_TITLE_H + ROW_SET_H * SETTING_COUNT as f32 + PANEL_PAD_BOTTOM;
-    ((h - 20.0) / natural).clamp(0.42, 1.0)
+    ((h - 20.0) / natural).clamp(0.38, 1.0)
 }
 
 fn settings_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
@@ -651,6 +679,40 @@ pub fn settings_hit(w: f32, h: f32, x: f32, y: f32) -> Option<usize> {
         }
     }
     None
+}
+
+/// Horizontal span `(x0, x1)` of the interactive mini slider on numeric
+/// settings rows (2 = seek step, 3 = volume); `None` for other rows.
+fn settings_slider_span(rx: f32, rw: f32, idx: usize) -> Option<(f32, f32)> {
+    let reserve = match idx {
+        2 => 62.0,
+        3 => 52.0,
+        _ => return None,
+    };
+    let sx1 = rx + rw - 14.0 - reserve;
+    Some((sx1 - 96.0, sx1))
+}
+
+/// Map a window x coordinate onto the settings slider 0..=1 for row `idx`.
+pub fn settings_slider_fraction(w: f32, h: f32, idx: usize, x: f32) -> Option<f64> {
+    let (rx, _, rw, _) = settings_row_rect(w, h, idx);
+    let (sx0, sx1) = settings_slider_span(rx, rw, idx)?;
+    Some(((x - sx0) / (sx1 - sx0).max(1.0)).clamp(0.0, 1.0) as f64)
+}
+
+/// Hit-test the clickable mini sliders of rows 2 (seek step) and 3 (volume).
+/// Returns the 0..=1 position when `(x, y)` is on that row's track (with a
+/// small horizontal margin); `None` for other rows or outside the track.
+pub fn settings_slider_hit(w: f32, h: f32, idx: usize, x: f32, y: f32) -> Option<f64> {
+    let (rx, ry, rw, rh) = settings_row_rect(w, h, idx);
+    if y < ry || y > ry + rh {
+        return None;
+    }
+    let (sx0, sx1) = settings_slider_span(rx, rw, idx)?;
+    if x < sx0 - 12.0 || x > sx1 + 12.0 {
+        return None;
+    }
+    Some(((x - sx0) / (sx1 - sx0).max(1.0)).clamp(0.0, 1.0) as f64)
 }
 
 /// `mm:ss` or `h:mm:ss`.
@@ -1809,6 +1871,8 @@ fn draw_settings(out: &mut Vec<String>, s: &HudState, w: f32, h: f32) {
             6 => Some(s.values.on_top),
             ROW_HISTORY => Some(s.values.history),
             #[cfg(windows)]
+            ROW_MULTI_WINDOW => Some(s.values.multi_window),
+            #[cfg(windows)]
             ROW_SPACE_PREVIEW => Some(true),
             _ => None,
         };
@@ -1834,23 +1898,23 @@ fn draw_settings(out: &mut Vec<String>, s: &HudState, w: f32, h: f32) {
                     let v = ((s.values.seek_step as f64 - SEEK_STEP_MIN) / (SEEK_STEP_MAX - SEEK_STEP_MIN))
                         .clamp(0.0, 1.0) as f32;
                     out.push(text(6, rx + rw - 14.0, rcy, 15.0, WHITE, val_alpha, true, &s.values.value(2, s.lang)));
-                    let sx1 = rx + rw - 14.0 - 62.0;
-                    let sw = 96.0;
-                    let sx0 = sx1 - sw;
-                    out.push(rrect(sx0, rcy - 2.0, sw, 4.0, 2.0, WHITE, "5E"));
-                    out.push(rrect(sx0, rcy - 2.0, (sw * v).max(4.0), 4.0, 2.0, ACCENT, "00"));
-                    out.push(circle(sx0 + sw * v, rcy, 7.0, WHITE, "00"));
+                    if let Some((sx0, sx1)) = settings_slider_span(rx, rw, 2) {
+                        let sw = sx1 - sx0;
+                        out.push(rrect(sx0, rcy - 2.0, sw, 4.0, 2.0, WHITE, "5E"));
+                        out.push(rrect(sx0, rcy - 2.0, (sw * v).max(4.0), 4.0, 2.0, ACCENT, "00"));
+                        out.push(circle(sx0 + sw * v, rcy, 7.0, WHITE, "00"));
+                    }
                 }
                 // volume → percentage + mini glass slider (0–200%)
                 3 => {
                     let vol = (s.values.volume / VOLUME_MAX).clamp(0.0, 1.0);
                     out.push(text(6, rx + rw - 14.0, rcy, 15.0, WHITE, val_alpha, true, &s.values.value(3, s.lang)));
-                    let sx1 = rx + rw - 14.0 - 52.0;
-                    let sw = 96.0;
-                    let sx0 = sx1 - sw;
-                    out.push(rrect(sx0, rcy - 2.0, sw, 4.0, 2.0, WHITE, "5E"));
-                    out.push(rrect(sx0, rcy - 2.0, (sw * vol).max(4.0), 4.0, 2.0, ACCENT, "00"));
-                    out.push(circle(sx0 + sw * vol, rcy, 7.0, WHITE, "00"));
+                    if let Some((sx0, sx1)) = settings_slider_span(rx, rw, 3) {
+                        let sw = sx1 - sx0;
+                        out.push(rrect(sx0, rcy - 2.0, sw, 4.0, 2.0, WHITE, "5E"));
+                        out.push(rrect(sx0, rcy - 2.0, (sw * vol).max(4.0), 4.0, 2.0, ACCENT, "00"));
+                        out.push(circle(sx0 + sw * vol, rcy, 7.0, WHITE, "00"));
+                    }
                 }
                 // enumerated rows → value text
                 _ => {
@@ -1875,6 +1939,7 @@ mod tests {
             scroll: 2,
             empty: false,
             import_menu: false,
+            volume_hot: false,
         }
     }
 
@@ -1902,11 +1967,15 @@ mod tests {
     #[test]
     fn volume_popup_is_vertical_and_maps_y_to_fraction() {
         let (w, h) = (1280.0, 720.0);
-        let c = ctx(w, h);
+        let mut c = ctx(w, h);
+        c.volume_hot = true;
         let (px, py, pw, ph) = volume_popup_rect(w, h, true);
         let (y_top, y_bot) = volume_track_span(w, h, true);
         let cx = px + pw / 2.0;
         assert!(ph > pw, "volume popover is vertical (got {pw}x{ph})");
+        // The popover stays above the control bar with an 8 px gap, so it
+        // never overlaps the progress track or transport buttons.
+        assert!(py + ph <= h - BAR_H - 8.0 + 0.01, "popup overlaps control bar");
         // Top of the track = 100 %, bottom = 0 %.
         match hit_test(&c, cx, y_top) {
             Some(Hit::VolumeSlider(f)) => assert!(f > 0.99, "f={f}"),
@@ -1923,11 +1992,41 @@ mod tests {
         // Just outside the popover (to the left) is bare video again.
         let cy = (y_top + y_bot) / 2.0;
         assert_eq!(hit_test(&c, px - 40.0, cy), None);
-        // Moving up from the speaker button into the popover stays on the
-        // slider (slight overlap, no dead gap).
-        let (mx, my, mw, _) = mute_button_rect(w, h, true);
-        assert!(my + 1.0 >= py && my + 1.0 <= py + ph);
-        assert_eq!(hit_test(&c, mx + mw / 2.0, my + 1.0).map(|h| matches!(h, Hit::VolumeSlider(_))), Some(true));
+        // Hidden popover is not interactive: its area is bare video, and the
+        // seek track under the speaker column is still a seek (no volume hijack).
+        let idle = ctx(w, h);
+        assert_eq!(hit_test(&idle, cx, cy), None);
+        let (mx, my, mw, mh) = mute_button_rect(w, h, true);
+        let mcx = mx + mw / 2.0;
+        assert!(matches!(hit_test(&idle, mcx, track_cy(h)), Some(Hit::Seek(_))));
+        // Moving up from the speaker: the bridge column above the button keeps
+        // the popover open until the slider itself is reached.
+        let gap_y = (py + ph + (h - BAR_H)) / 2.0;
+        assert_eq!(hit_test(&c, cx, gap_y), Some(Hit::Mute));
+        assert_eq!(hit_test(&c, mcx, my + mh - 2.0), Some(Hit::Mute));
+    }
+
+    #[test]
+    fn settings_numeric_sliders_are_clickable_both_ways() {
+        let (w, h) = (1280.0, 720.0);
+        for row in [2usize, 3] {
+            let (rx, ry, rw, rh) = settings_row_rect(w, h, row);
+            let cy = ry + rh / 2.0;
+            let (sx0, sx1) = settings_slider_span(rx, rw, row).expect("slider row");
+            let lo = settings_slider_hit(w, h, row, sx0, cy).expect("left hit");
+            let hi = settings_slider_hit(w, h, row, sx1, cy).expect("right hit");
+            let mid = settings_slider_hit(w, h, row, (sx0 + sx1) / 2.0, cy).expect("mid hit");
+            assert!(lo < 0.01, "row {row} left={lo}");
+            assert!(hi > 0.99, "row {row} right={hi}");
+            assert!((mid - 0.5).abs() < 0.02, "row {row} mid={mid}");
+            // Clicking the label area is not a slider hit (it keeps the
+            // keyboard-style increment behaviour).
+            assert_eq!(settings_slider_hit(w, h, row, rx + 4.0, cy), None);
+            assert_eq!(settings_slider_fraction(w, h, row, sx0), Some(0.0));
+            assert_eq!(settings_slider_fraction(w, h, row, sx1), Some(1.0));
+        }
+        let (rx0, ry0, _, rh0) = settings_row_rect(w, h, 0);
+        assert_eq!(settings_slider_hit(w, h, 0, rx0 + 200.0, ry0 + rh0 / 2.0), None);
     }
 
     #[test]
@@ -1958,8 +2057,10 @@ mod tests {
         assert_eq!(en.last(), Some(&"Language"));
         #[cfg(windows)]
         {
+            assert_eq!(zh[ROW_MULTI_WINDOW], "多开窗口");
             assert_eq!(zh[ROW_SPACE_PREVIEW], "空格快速预览");
             assert_eq!(zh[ROW_DEFAULT_PLAYER], "设为默认播放器");
+            assert_eq!(en[ROW_MULTI_WINDOW], "Multiple windows");
             assert_eq!(en[ROW_SPACE_PREVIEW], "Space quick preview");
             assert_eq!(en[ROW_DEFAULT_PLAYER], "Default player");
         }
@@ -1988,6 +2089,8 @@ mod tests {
             on_top: false,
             audio_track: "1/2 · Chinese".to_string(),
             history: false,
+            #[cfg(windows)]
+            multi_window: false,
             screenshot_dir: "C:\\Pictures\\Glintova".to_string(),
             language: "System".to_string(),
         };
@@ -1995,6 +2098,8 @@ mod tests {
         assert_eq!(values.value(4, Lang::En), "On");
         assert_eq!(values.value(5, Lang::En), "Off");
         assert_eq!(values.value(7, Lang::En), "Choose file…");
+        #[cfg(windows)]
+        assert_eq!(values.value(ROW_MULTI_WINDOW, Lang::En), "Off");
         #[cfg(windows)]
         assert_eq!(values.value(ROW_DEFAULT_PLAYER, Lang::En), "Open Settings");
         #[cfg(windows)]
@@ -2073,6 +2178,8 @@ mod tests {
             on_top: false,
             audio_track: "1/1 · 中文".to_string(),
             history: false,
+            #[cfg(windows)]
+            multi_window: false,
             screenshot_dir: "C:\\Users\\Someone\\Pictures\\Glintova".to_string(),
             language: "跟随系统".to_string(),
         };
