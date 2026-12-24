@@ -396,6 +396,8 @@ pub struct App {
     history_enabled: bool,
     /// Windows: allow multiple independent player windows (default off, persisted).
     multi_window: bool,
+    /// Windows: resident Space quick-preview agent enabled (default on, persisted).
+    space_preview_enabled: bool,
     /// Custom screenshot folder (empty = default `Pictures\Glintova`, persisted).
     screenshot_dir: String,
     /// UI language preference ("system"/"zh"/"en", persisted).
@@ -524,6 +526,7 @@ impl App {
             agent,
             history_enabled: prefs.history_enabled,
             multi_window: prefs.multi_window,
+            space_preview_enabled: prefs.space_preview_enabled,
             screenshot_dir: prefs.screenshot_dir,
             language,
             lang,
@@ -1341,6 +1344,7 @@ impl App {
         store::Prefs {
             history_enabled: self.history_enabled,
             multi_window: self.multi_window,
+            space_preview_enabled: self.space_preview_enabled,
             screenshot_dir: self.screenshot_dir.clone(),
             language: self.language.clone(),
         }
@@ -1564,11 +1568,22 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn set_space_preview(&mut self, _on: bool, _event_loop: &ActiveEventLoop) {
-        // Forced core feature: there is no off switch. Re-assert the resident
-        // agent and its logon autostart entry.
-        crate::agent::ensure_always_on(self.agent);
-        log!("space preview: forced on");
+    fn set_space_preview(&mut self, on: bool, event_loop: &ActiveEventLoop) {
+        self.space_preview_enabled = on;
+        store::save_prefs(&self.prefs());
+        if on {
+            crate::agent::ensure_always_on(self.agent);
+            log!("space preview: on");
+        } else {
+            crate::agent::set_autostart(false);
+            if self.agent {
+                log!("space preview: off (agent exiting)");
+                self.begin_shutdown(event_loop);
+                return;
+            }
+            crate::agent::stop_agent();
+            log!("space preview: off");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1835,6 +1850,15 @@ impl App {
             }
             // Liveness probe from `agent::ensure_always_on`.
             "PING" => {}
+            "QUIT_DISABLE" => {
+                // Tray menu "Quit and disable": remember the choice, remove
+                // the logon entry and exit the resident agent.
+                log!("agent: quit and disable requested");
+                self.space_preview_enabled = false;
+                store::save_prefs(&self.prefs());
+                crate::agent::set_autostart(false);
+                self.begin_shutdown(event_loop);
+            }
             "QUIT" => {
                 log!("agent: quit requested");
                 self.begin_shutdown(event_loop);
@@ -2161,6 +2185,8 @@ impl App {
             history: self.history_enabled,
             #[cfg(windows)]
             multi_window: self.multi_window,
+            #[cfg(windows)]
+            space_preview: self.space_preview_enabled,
             screenshot_dir: store::resolve_screenshot_dir(&self.screenshot_dir)
                 .display()
                 .to_string(),
@@ -2245,15 +2271,17 @@ impl App {
                     tr(self.lang, "多开窗口：已关闭", "Multiple windows: off")
                 });
             }
-            // 空格快速预览 (Windows only): always-on resident agent.
+            // 空格快速预览 (Windows only): default-on resident agent; can be
+            // turned off here or from the tray.
             #[cfg(windows)]
             overlay::ROW_SPACE_PREVIEW => {
-                self.set_space_preview(true, event_loop);
-                self.show_toast(tr(
-                    self.lang,
-                    "空格快速预览：常驻运行中",
-                    "Space quick preview: always on",
-                ));
+                let on = !self.space_preview_enabled;
+                self.set_space_preview(on, event_loop);
+                self.show_toast(if on {
+                    tr(self.lang, "空格快速预览：已开启", "Space quick preview: on")
+                } else {
+                    tr(self.lang, "空格快速预览：已关闭", "Space quick preview: off")
+                });
             }
             // 截图保存位置: pick a folder for future screenshots.
             i if i == overlay::ROW_SCREENSHOT_DIR => self.pick_screenshot_dir(),

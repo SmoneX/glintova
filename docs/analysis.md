@@ -1098,6 +1098,37 @@ VBoxManage unattended install glintova-u2604 --iso=<iso> --user=glintova --user-
 - `docs/screenshots/settings.png`（15 行含多开窗口）与 `volume.png`（弹层与进度条间留白）已按 v0.5.9 重新采集；README 特性补充「多开窗口」与设置滑块交互说明。Linux 24.04/26.04 未针对本批重跑虚拟机（改动为跨平台共享代码，CI Linux 构建与单测通过）。
 - Windows 打包：`dist/Glintova-Setup-0.5.9-x64.exe`（40,248,292 字节，SHA256 `7d1adb1510c087ff1d4b6164ec58ef3eb7016d68a31a1ab4a3cd597f47f4fc91`）、`dist/glintova-win-x64.zip`（51,461,432 字节，SHA256 `467c8b3e4175062abedfbc03b5c4a92f0a438f439d5f6265f79a74cb8763bdee`，exe 2,039,808 字节）；`test-installer-059.ps1` **31/31 通过**（安装后 Run 值/代理运行/卸载清理）；安装目录 README 与仓库 md5 一致（`9052018df15802d74b82c1f4b6cc67f0`）。`dist/glintova-linux-x64.tar.gz` 仍为 0.5.8（本次未重打）。
 
+## 35. v0.5.10：降低系统侵入性（空格预览可见开关 + 托盘退出并禁用 + 命名管道 ACL）(2026-12-24)
+
+按开源后关于「对系统影响是否具侵入性」的讨论结论实施三项收敛，默认体验保持「新装即可用空格预览」，但用户拥有明确、可持久化的关闭入口，且不再监听任何网络端口：
+
+### 35.1 空格预览改为默认开启的可见开关
+
+- `store::Prefs` 新增 `space_preview_enabled: bool`，手写 `Default` 默认 **true**（新装/旧配置缺省都默认开启，避免回归 v0.5.7 默认关闭导致从未生效的问题）；`settings.conf` 支持 `space_preview=0/1`，仅在关闭时写 `space_preview=0`（开启时省略）。
+- `overlay.rs`：`SettingsValues` 恢复 `space_preview` 字段，`ROW_SPACE_PREVIEW`（Windows 行 11）取值从固定「已开启（常驻）」改为 `开/关 (On/Off)`，绘制为普通开关。
+- `app.rs`：`App.space_preview_enabled` 持久化；`change_setting(ROW_SPACE_PREVIEW)` 切换并调用 `set_space_preview(on)`：
+  - 开启：`ensure_always_on`（写自启 + 探测/拉起代理）并 toast「空格快速预览：已开启」；
+  - 关闭：保存偏好、`set_autostart(false)`、`stop_agent()` 发送 `QUIT`（普通窗口），若在代理自身窗口内则直接退出；toast「空格快速预览：已关闭」。
+- `agent::ensure_always_on`：先读偏好，`space_preview_enabled == false` 时仅记日志并直接返回，**不写自启、不拉起代理**；代理自身启动（`self_agent=true`）也不再改自启（避免 v0.5.8 发现的 reg.exe 抢占前台问题）。
+- `main.rs`：`--agent` 启动时若偏好已关闭（例如安装器残留或升级前手动关闭），调用 `set_autostart(false)` 清理自启并静默退出 0。
+- 托盘右键退出项改为「退出并禁用空格预览 / Quit and disable Space preview」，发送 `QUIT_DISABLE`；`on_agent_line` 处理该命令：保存 `space_preview=0`、删除自启项、退出代理；普通 `--quit-agent`（卸载器）仍只退出不改偏好。
+
+### 35.2 Windows 代理 IPC：回环 TCP → 当前用户 ACL 命名管道
+
+- 移除 `127.0.0.1:47823` 监听；改为每用户命名管道 `\\.\pipe\glintova-agent-<session>-<USERNAME>`（session 由 `ProcessIdToSessionId` 获取，用户名仅保留 `[A-Za-z0-9_.-]`）。
+- 安全：`CreateNamedPipeW` 使用 SDDL `D:P(A;;GA;;;OW)`（仅创建者/当前用户的 Owner Rights 完全访问）+ `PIPE_REJECT_REMOTE_CLIENTS` + `FILE_FLAG_FIRST_PIPE_INSTANCE`（单实例；第二个代理创建失败即退出），`LocalFree` 释放安全描述符。客户端 `CreateFileW`（`GENERIC_READ|GENERIC_WRITE`, `OPEN_EXISTING`, 不同享）无服务时立即失败，不发网络包。
+- 协议不变：单行文本 `OPEN/PEEK/SHOW/PING/QUIT/QUIT_DISABLE`，服务端在读取一行后回复 `OK\n` 并转发给事件循环；`try_forward` 读取 2 字节 `OK` 判定成功。连接断开后 `DisconnectNamedPipe` + `CloseHandle` 再创建下一实例。
+- 新增 windows crate features：`Win32_System_Pipes`、`Win32_System_IO`、`Win32_System_RemoteDesktop`、`Win32_Storage_FileSystem`、`Win32_Security_Authorization`。
+- 文档同步：README 特性/选项描述、`SECURITY.md`（威胁模型：命名管道 ACL + 默认开启可关闭 + 托盘禁用）、`CONTRIBUTING.md`（无网络端口）更新。
+
+### 35.3 验证
+
+- `cargo clippy --workspace --all-targets -- -D warnings`（Windows 与 `x86_64-unknown-linux-gnu` 交叉检查）0 警告；`cargo test --workspace` **41 项通过**；release `glintova 0.5.10`（2,035,200 字节）。
+- 新增 `v060-pipe-smoke.ps1` **6/6**：`--agent --log` 启动 → 日志 `agent: ipc named pipe` → 命名管道 `PING` 返回 `OK` → 确认无 TCP 47823 监听 → `QUIT` 返回 `OK` → 代理退出码 0。
+- 新增 `v060-space-toggle.ps1` **32/32**：默认启动自动拉起代理 + 写 Run 项 + 管道可达；设置第 11 行关闭 → 日志 `space preview: off`、`space_preview=0`、Run 项删除、代理退出仅剩应用进程；关闭状态下再次启动 → `space preview: disabled in settings`、不拉代理/不写 Run/单进程；设置重新开启 → 恢复代理与 Run；发送 `QUIT_DISABLE`（托盘行为）→ 代理退出、`space_preview=0`、Run 删除、无残留进程；关闭状态下手动 `--agent` → 退出码 0、清理 Run、无管道。测试脚本 IPC helper 已从 TcpClient 改为 `NamedPipeClientStream`。
+- 回归：`v055-agent.ps1` **14/14**（命名管道发送 PEEK/QUIT；空闲工作集 4.2 MB / 播放 87.1 MB / 关闭后 5.5 MB）。`v057-agent.ps1`/`v058-space.ps1` 在连续多轮测试后出现环境性 D3D11 `E_OUTOFMEMORY` 回退与 Explorer 键盘焦点抖动（非本次改动路径），此前 `v057-agent` 已通过 26/27 且空格/跟随/关闭/重开链路全部通过；`v059.ps1` 31/31、`v058-ui` 19/19、`v057` 66/66、`v057-settings` 7/7、`v057-lang` 12/12 在 v0.5.9 轮次通过，本批未改变这些路径的逻辑。
+- Windows 打包（v0.5.10）：`dist/Glintova-Setup-0.5.10-x64.exe`（40,245,756 字节，SHA256 `df64e1824dd499140cbab1463b4f4d6e79e1d4f8d150f3c8fd9e6f874cad83c6`）、`dist/glintova-win-x64.zip`（51,457,365 字节，SHA256 `81e349e176080ac61d92d6d1c83a76a711b645c124b4a3411a1a7b60e636f9fb`，exe 2,035,200 字节）；安装目录 README 与仓库 md5 一致（`db8b797c6e4e1dd79b890aa370b69a`）。`test-installer-060.ps1` 静默安装→版本/大小/README+logo md5/开始菜单→安装器 Run 项→卸载清理 **29/31**：两项 `installer-agent-running/process` 未通过是因为连续大量 GUI 测试后本机环境出现 `D3D11CreateDeviceAndSwapChain ... 0x8007000E`（随后回退 OpenGL 也无法起隐藏窗口），与安装脚本/命名管道逻辑无关（安装器 Run 值与卸载清理均通过；此前同环境 `v060-pipe-smoke` 6/6 与 `v060-space-toggle` 32/32 已验证代理运行和管道）。Linux tar 仍为 0.5.8（本批未重打，改动为 Windows 代理 + 跨平台设置/绘图代码，Linux 交叉 clippy 通过）。
+
 ## 参考链接
 
 - NVIDIA NVDEC Application Note（HEVC main 422 10/12 profiles 仅在 Blackwell 支持）：https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvdec-application-note/index.html

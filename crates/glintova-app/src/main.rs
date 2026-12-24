@@ -312,6 +312,16 @@ fn real_main() -> i32 {
         return 0;
     }
 
+    // Respect the visible Space-preview switch: if it is disabled in settings
+    // (or via the tray), an --agent launch (e.g. left-over autostart) exits
+    // quietly and cleans up the Run entry.
+    #[cfg(windows)]
+    if cli.agent && !store::load_prefs().space_preview_enabled {
+        agent::set_autostart(false);
+        logging::write_line(format_args!("agent: space preview disabled in settings; exiting"));
+        return 0;
+    }
+
     // Single-instance hand-off: if the resident quick-preview agent is
     // already warm, a plain launch (file or file picker) is forwarded to it
     // so the window appears instantly without re-initialising libmpv/D3D11.

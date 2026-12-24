@@ -3,7 +3,7 @@
 ## Supported versions
 
 Only the latest release line receives security fixes. At the time of writing
-that is **v0.5.8** (Windows x64 and Linux x64).
+that is **v0.5.10** (Windows x64 and Linux x64).
 
 ## Reporting a vulnerability
 
@@ -35,22 +35,25 @@ auto-updater and makes no outbound network connections. Areas in scope:
   cap) and writes temporary JPEG/PNG previews to the OS temp directory, which
   are removed on file switch / exit.
 - **Windows resident agent (`crates/glintova-app/src/agent.rs`)**:
-  - Listens on loopback TCP `127.0.0.1:47823` (not configurable) and accepts
-    line commands `OPEN <path>`, `PEEK <path>`, `SHOW`, `PING`, `QUIT` from
-    **any local process of the same user session**, without authentication.
-    It does not expose file contents over the socket; it only asks the warm
-    player window to open a path or quit. On multi-user systems, other local
-    users are not expected to reach the loopback port; report if you find
-    otherwise.
+  - Uses a **per-user named pipe** (`\\.\pipe\glintova-agent-<session>-<user>`)
+    with an explicit DACL restricted to the current user (`D:P(A;;GA;;;OW)`,
+    owner rights only) and `PIPE_REJECT_REMOTE_CLIENTS`; **no TCP/UDP port is
+    opened**. Same-user local processes can send `OPEN <path>`, `PEEK <path>`,
+    `SHOW`, `PING`, `QUIT` or `QUIT_DISABLE`; it does not expose file contents
+    over the pipe. Other accounts are denied by the pipe ACL — report if you
+    find a way around it.
   - Installs a global low-level keyboard hook (`WH_KEYBOARD_LL`). It only
     swallows Space when the foreground window is Explorer, the monitor cache
     says a single media file is selected, and focus is not an editable
     control. It never intercepts input in other applications, elevated
     windows or the secure desktop.
-  - Writes HKCU `Run\GlintovaQuickPreview` to auto-start the agent and
-    recreates it on each launch (forced preview mode); the uninstaller runs
-    `glintova.exe --quit-agent` and removes the Run value. This is by design,
-    not a persistence bug — but report bypasses or leftovers on uninstall.
+  - Space quick preview is **on by default** (fresh installs start the agent
+    and register HKCU `Run\GlintovaQuickPreview`), but it is a visible switch
+    in Settings and the tray menu offers "Quit and disable Space preview".
+    Turning it off stops the agent, removes the Run entry, and later launches
+    (including `--agent`) no longer start it. The uninstaller runs
+    `glintova.exe --quit-agent` and removes the Run value. Report bypasses or
+    leftovers on uninstall.
 - **File associations (Windows)**: `Set as default player` only writes HKCU
   ProgID/OpenWithProgids/Capabilities and opens Windows Default Apps; it does
   not bypass Windows UserChoice protection.

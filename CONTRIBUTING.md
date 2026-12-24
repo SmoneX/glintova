@@ -58,8 +58,7 @@ Guidelines:
 
 - Keep changes focused; avoid unrelated refactors in the same PR.
 - No telemetry, network calls or auto-updaters — Glintova is offline by
-  design (the only socket is the loopback IPC used on Windows by the resident
-  agent).
+  design (Windows IPC uses a per-user named pipe with no listening port).
 - Never commit `target/`, `dist/`, `third_party/`, real test media, logs,
   screenshots containing personal paths, or any secrets/keys.
 - New source files should start with

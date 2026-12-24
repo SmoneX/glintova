@@ -4,17 +4,19 @@
 //! One hidden, warm Glintova process (libmpv + D3D11 render context already
 //! initialised) that:
 //!
-//! * listens on loopback TCP for `OPEN <path>` / `PEEK <path>` / `SHOW` /
-//!   `QUIT` from other Glintova launches and tray actions,
+//! * listens on a per-user named pipe (ACL restricted to the current user,
+//!   no network port) for `OPEN <path>` / `PEEK <path>` / `SHOW` /
+//!   `QUIT` / `QUIT_DISABLE` from other Glintova launches and tray actions,
 //! * installs a low-level keyboard hook: pressing Space in an Explorer window
 //!   with a media file selected opens the borderless preview of that file,
-//! * shows a tray icon (double-click = open Glintova, right-click = quit).
+//! * shows a tray icon (double-click = open Glintova, right-click = quit and
+//!   disable Space preview, or open).
 //!
-//! Autostart is the HKCU `Run` value `GlintovaQuickPreview`, written and
-//! removed only when the "空格快速预览" settings row is toggled.
+//! Space preview is on by default (fresh installs start the agent and register
+//! the HKCU `Run` value `GlintovaQuickPreview`), but it is a normal visible
+//! switch in Settings and the tray menu can quit and disable it, removing the
+//! Run entry. When disabled, launches no longer start the agent.
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -22,13 +24,34 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
+    HLOCAL, HINSTANCE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider, CLSCTX_ALL,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, NAMED_PIPE_MODE, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, IFolderView2, IShellBrowser, IShellItemArray, IShellWindows, ShellWindows,
@@ -49,8 +72,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::app::{is_media_path, UserEvent};
 use crate::log;
 
-const PORT: u16 = 47823;
-const ADDR: &str = "127.0.0.1:47823";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "GlintovaQuickPreview";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -93,41 +114,74 @@ static LAST_EXPLORER: AtomicIsize = AtomicIsize::new(0);
 static LAST_NOTIFIED: Mutex<Option<PathBuf>> = Mutex::new(None);
 static MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Per-user pipe name: session id + sanitized user name. The pipe's DACL is
+/// restricted to the current user (see `ipc_thread`), so other accounts cannot
+/// connect and there is no listening TCP port.
+fn pipe_name() -> String {
+    let mut session: u32 = 0;
+    unsafe {
+        let _ = ProcessIdToSessionId(GetCurrentProcessId(), &mut session);
+    }
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .collect();
+    format!(r"\\.\pipe\glintova-agent-{session}-{user}")
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Deliver one command line to the resident agent. Returns true when an agent
 /// answered `OK` (used for single-instance hand-off and tray actions).
 pub fn try_forward(line: &str) -> bool {
-    let Ok(addr) = ADDR.parse::<SocketAddr>() else { return false };
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
-        return false;
-    };
-    let _ = s.set_write_timeout(Some(Duration::from_millis(300)));
-    let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
-    if s.write_all(line.as_bytes()).is_err() || s.write_all(b"\n").is_err() {
-        return false;
-    }
-    let _ = s.flush();
-    let _ = s.shutdown(std::net::Shutdown::Write);
-    let mut buf = [0u8; 2];
-    let mut got = 0;
-    while got < 2 {
-        match s.read(&mut buf[got..]) {
-            Ok(0) => break,
-            Ok(n) => got += n,
-            Err(_) => break,
+    let wname = wide(&pipe_name());
+    unsafe {
+        let Ok(h) = CreateFileW(
+            PCWSTR(wname.as_ptr()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        ) else {
+            return false;
+        };
+        let data = format!("{line}\n");
+        let mut written = 0u32;
+        if WriteFile(h, Some(data.as_bytes()), Some(&mut written), None).is_err() {
+            let _ = CloseHandle(h);
+            return false;
         }
+        let mut buf = [0u8; 2];
+        let mut got = 0u32;
+        let ok = ReadFile(h, Some(&mut buf), Some(&mut got), None).is_ok();
+        let _ = CloseHandle(h);
+        ok && got == 2 && &buf == b"OK"
     }
-    got == 2 && &buf == b"OK"
 }
 
-/// Forced quick preview: keep the resident agent alive and registered to
-/// start at logon. A normal Windows launch registers the autostart entry and
-/// spawns the agent if none is running (survives upgrades because the Run
-/// entry always points at this exe, and recovers if the agent was closed from
-/// the tray). The agent itself must not spawn helper processes at startup:
-/// doing so keeps Space-opened preview windows from taking the foreground.
+/// Ask the running resident agent to exit (without changing the setting).
+pub fn stop_agent() {
+    let _ = try_forward("QUIT");
+}
+
+/// Space preview is on by default, but respects the user's setting: when
+/// disabled in Settings (or via the tray "quit and disable" action), launches
+/// neither write the autostart entry nor respawn the agent. When enabled, a
+/// normal launch registers the Run entry and spawns the agent if none is
+/// running (the agent itself must not spawn helper processes at startup: doing
+/// so keeps Space-opened preview windows from taking the foreground).
 pub fn ensure_always_on(self_agent: bool) {
+    if !crate::store::load_prefs().space_preview_enabled {
+        log!("space preview: disabled in settings");
+        return;
+    }
     if self_agent {
-        log!("space preview: forced on (resident agent)");
+        log!("space preview: resident agent");
         return;
     }
     set_autostart(true);
@@ -347,38 +401,86 @@ fn forward_agent_line(line: &str) {
 }
 
 fn ipc_thread() {
-    let listener = match TcpListener::bind(ADDR) {
-        Ok(l) => l,
-        Err(e) => {
-            log!("agent: port {PORT} busy ({e}), another agent is running; exiting");
+    let name = pipe_name();
+    let wname = wide(&name);
+    log!("agent: ipc named pipe {name}");
+    loop {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let sd_ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w!("D:P(A;;GA;;;OW)"),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .is_ok()
+        };
+        if !sd_ok {
+            log!("agent: pipe security descriptor failed");
+            return;
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            ..Default::default()
+        };
+        let h = unsafe {
+            let h = CreateNamedPipeW(
+                PCWSTR(wname.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_DUPLEX.0 | FILE_FLAG_FIRST_PIPE_INSTANCE.0),
+                NAMED_PIPE_MODE(
+                    PIPE_TYPE_BYTE.0
+                        | PIPE_READMODE_BYTE.0
+                        | PIPE_WAIT.0
+                        | PIPE_REJECT_REMOTE_CLIENTS.0,
+                ),
+                PIPE_UNLIMITED_INSTANCES,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            );
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+            h
+        };
+        if h == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            log!(
+                "agent: pipe {name} busy ({err:?}), another agent is running; exiting"
+            );
             forward_agent_line("QUIT");
             return;
         }
-    };
-    log!("agent: ipc listening on {ADDR}");
-    for mut s in listener.incoming().flatten() {
-        let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
-        let mut data: Vec<u8> = Vec::new();
-        let mut buf = [0u8; 512];
-        loop {
-            match s.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    data.extend_from_slice(&buf[..n]);
+        unsafe {
+            let connected = match ConnectNamedPipe(h, None) {
+                Ok(()) => true,
+                Err(_) => GetLastError() == ERROR_PIPE_CONNECTED,
+            };
+            if connected {
+                let mut data: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 512];
+                loop {
+                    let mut n = 0u32;
+                    if ReadFile(h, Some(&mut buf), Some(&mut n), None).is_err() || n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n as usize]);
                     if data.contains(&b'\n') || data.len() >= 4096 {
                         break;
                     }
                 }
-                Err(_) => break,
+                let line = String::from_utf8_lossy(&data).trim().to_string();
+                if !line.is_empty() {
+                    let ok = b"OK\n";
+                    let mut w = 0u32;
+                    let _ = WriteFile(h, Some(ok), Some(&mut w), None);
+                    let _ = FlushFileBuffers(h);
+                    forward_agent_line(&line);
+                }
             }
+            let _ = DisconnectNamedPipe(h);
+            let _ = CloseHandle(h);
         }
-        let line = String::from_utf8_lossy(&data).trim().to_string();
-        if line.is_empty() {
-            continue;
-        }
-        let _ = s.write_all(b"OK\n");
-        let _ = s.flush();
-        forward_agent_line(&line);
     }
 }
 
@@ -653,8 +755,8 @@ unsafe fn show_menu(hwnd: HWND) {
         crate::i18n::Lang::En => w!("Open Glintova"),
     };
     let quit_label = match lang {
-        crate::i18n::Lang::Zh => w!("退出后台预览代理"),
-        crate::i18n::Lang::En => w!("Quit background agent"),
+        crate::i18n::Lang::Zh => w!("退出并禁用空格预览"),
+        crate::i18n::Lang::En => w!("Quit and disable Space preview"),
     };
     let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN as usize, open_label);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -674,7 +776,7 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
     match cmd.0 as u32 {
         CMD_OPEN => forward_agent_line("SHOW"),
-        CMD_QUIT => forward_agent_line("QUIT"),
+        CMD_QUIT => forward_agent_line("QUIT_DISABLE"),
         _ => {}
     }
     let _ = PostMessageW(Some(hwnd), 0, WPARAM(0), LPARAM(0));

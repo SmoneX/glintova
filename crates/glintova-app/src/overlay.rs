@@ -215,6 +215,9 @@ pub struct SettingsValues {
     /// Windows: allow multiple independent player windows/instances.
     #[cfg(windows)]
     pub multi_window: bool,
+    /// Windows: resident Space quick-preview agent enabled (default on).
+    #[cfg(windows)]
+    pub space_preview: bool,
     /// Resolved folder screenshots are saved into (full path).
     pub screenshot_dir: String,
     /// Display label of the UI language preference (System / 中文 / English).
@@ -246,9 +249,8 @@ impl SettingsValues {
             ROW_HISTORY => on(self.history),
             #[cfg(windows)]
             ROW_MULTI_WINDOW => on(self.multi_window),
-            // Always-on core feature on Windows (forced resident agent).
             #[cfg(windows)]
-            ROW_SPACE_PREVIEW => tr(lang, "已开启（常驻）", "On (always)").to_string(),
+            ROW_SPACE_PREVIEW => on(self.space_preview),
             // Action row: opens a folder picker (`App::pick_screenshot_dir`).
             i if i == ROW_SCREENSHOT_DIR => truncate_left(&self.screenshot_dir, 15.0, 232.0),
             // Action row: register file associations + open Windows Default Apps.
@@ -1873,7 +1875,7 @@ fn draw_settings(out: &mut Vec<String>, s: &HudState, w: f32, h: f32) {
             #[cfg(windows)]
             ROW_MULTI_WINDOW => Some(s.values.multi_window),
             #[cfg(windows)]
-            ROW_SPACE_PREVIEW => Some(true),
+            ROW_SPACE_PREVIEW => Some(s.values.space_preview),
             _ => None,
         };
         if let Some(on) = toggle {
@@ -2091,6 +2093,8 @@ mod tests {
             history: false,
             #[cfg(windows)]
             multi_window: false,
+            #[cfg(windows)]
+            space_preview: false,
             screenshot_dir: "C:\\Pictures\\Glintova".to_string(),
             language: "System".to_string(),
         };
@@ -2101,9 +2105,9 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(values.value(ROW_MULTI_WINDOW, Lang::En), "Off");
         #[cfg(windows)]
-        assert_eq!(values.value(ROW_DEFAULT_PLAYER, Lang::En), "Open Settings");
+        assert_eq!(values.value(ROW_SPACE_PREVIEW, Lang::En), "Off");
         #[cfg(windows)]
-        assert_eq!(values.value(ROW_SPACE_PREVIEW, Lang::En), "On (always)");
+        assert_eq!(values.value(ROW_DEFAULT_PLAYER, Lang::En), "Open Settings");
         assert_eq!(values.value(ROW_LANGUAGE, Lang::En), "System");
         assert_eq!(values.value(2, Lang::Zh), "5 秒");
         assert_eq!(values.value(4, Lang::Zh), "开");
@@ -2180,6 +2184,8 @@ mod tests {
             history: false,
             #[cfg(windows)]
             multi_window: false,
+            #[cfg(windows)]
+            space_preview: true,
             screenshot_dir: "C:\\Users\\Someone\\Pictures\\Glintova".to_string(),
             language: "跟随系统".to_string(),
         };
